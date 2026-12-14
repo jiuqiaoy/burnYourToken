@@ -872,9 +872,31 @@
   }
 
   // The step 1 numbers (plan and used/left are not among them): Fill again empties them, and a
-  // late Fill reply is applied only while they are as they were when that Fill started.
+  // Fill reply, in time or late, is applied only while none of them was written since that Fill started.
   const NUMBER_FIELDS = ['-s-pct', '-s-h', '-s-m', '-s-clock', '-w-pct', '-w-day', '-w-clock'];
-  const numbersNow = () => JSON.stringify(NUMBER_FIELDS.map(suffix => $('claude' + suffix).value));
+  // Dirty flag for the step 1 numbers: set by any write to one of those fields' .value since the
+  // current Fill started, even a write that puts the old value back, and even a write that fires
+  // no input or change event (a script assigning .value). Comparing values would miss an edit
+  // that ends on the value it started from. User typing also fires input, which bumps fillGen.
+  let numbersDirty = false;
+  function watchNumberWrites() {
+    NUMBER_FIELDS.forEach(suffix => {
+      const node = $('claude' + suffix);
+      if (!node || Object.prototype.hasOwnProperty.call(node, 'value')) return;
+      const proto = node instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+      const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+      if (!desc || !desc.get || !desc.set) return;
+      Object.defineProperty(node, 'value', {
+        configurable: true,
+        enumerable: desc.enumerable,
+        get() { return desc.get.call(this); },
+        set(v) {
+          desc.set.call(this, v);
+          if (!applyingFill) numbersDirty = true; // Fill's own writes are not the user's
+        }
+      });
+    });
+  }
 
   // Fill again: back to step 1 and run Fill directly. Get project stays a separate click.
   // Starts fresh: drops the done banner, old result, old numbers (plan and used/left stay) and
@@ -940,6 +962,10 @@
   // What a request resolves with when its wait is ended before a reply or the timeout. The Fill
   // awaiting it stops there and applies nothing.
   const FILL_CANCELLED = { ok: false, error: 'cancelled' };
+  // Matched by its code, not by object identity, so a copy of the result still counts as cancelled.
+  function isFillCancelled(result) {
+    return !!result && result.ok !== true && result.error === 'cancelled';
+  }
   let fillGen = 0;
   let fillTimer = 0;
   let applyingFill = false;
@@ -1086,24 +1112,30 @@
 
   async function fillFromUsage() {
     const gen = ++fillGen;
-    const numbers = numbersNow();
+    numbersDirty = false;
     showFillStatus('working', FILL_WORKING);
     let result = null;
     try {
       // A late reply (after the no-extension hint) is applied the same way, unless the user
       // has typed or started another Fill since: both bump fillGen. A number set with no input
       // or change event (a script assigning .value) bumps nothing, so the numbers must also
-      // still be what they were when this Fill started; otherwise the reply is dropped.
+      // not have been written since this Fill started; otherwise the reply is dropped.
       result = await requestUsageFill(late => {
-        if (gen === fillGen && numbersNow() === numbers) applyFillResult(gen, late, true);
+        if (gen === fillGen && !numbersDirty) applyFillResult(gen, late, true);
       });
     } catch (e) {
       result = { ok: false, error: 'parse' };
     }
     if (gen !== fillGen) return;
-    if (result === FILL_CANCELLED) {
+    if (isFillCancelled(result)) {
       // Ended with no newer Fill, typing, Clear or Mark done behind it (pagehide): the read is
       // dropped, so Reading Usage… goes and nothing is applied.
+      showFillStatus('', '');
+      return;
+    }
+    // A reply in time gets the same guard as a late one: a number written since this Fill
+    // started is kept, and the reply is dropped. Reading Usage… goes, nothing is applied.
+    if (numbersDirty) {
       showFillStatus('', '');
       return;
     }
@@ -1184,6 +1216,7 @@
 
   function init() {
     $('services').innerHTML = copyFieldsHTML(serviceOf('claude'));
+    watchNumberWrites();
     buildChoiceChips();
 
     shownServices().forEach(s => {

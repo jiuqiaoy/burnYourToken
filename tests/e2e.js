@@ -1426,6 +1426,115 @@
     }
   });
 
+  test('A Fill reply that arrives in time (before the 1.5s timeout) never overwrites a number set without an input or change event (a script assigning .value): Session % keeps 42, and the reply is not applied', async () => {
+    await fresh();
+    await reloadApp();
+    const usage = fixtureUsage();
+    ok(String(usage.sessionPct) !== '42', 'the reply carries another Session % (' + usage.sessionPct + ')');
+    const ids = [];
+    installUsageBridge(data => { ids.push(data.id); return null; }); // held, then delivered in time
+    const spy = trackMessageListeners();
+    const form = $('calc-form');
+    const heard = [];
+    const hear = e => heard.push(e.type);
+    form.addEventListener('input', hear);
+    form.addEventListener('change', hear);
+    try {
+      $('fill-usage-btn').click();
+      await flushFill(); // the request goes out by postMessage, so it arrives a turn later
+      eq(ids.length, 1, 'the request was sent');
+      eq($('fill-status').textContent, FILL_WORKING, 'reading Usage');
+      $('claude-s-pct').value = '42'; // assigned only: no input or change event
+      eq(heard.join(), '', 'the form heard no input or change event');
+      eq(spy.live(), 1, 'so the read is still awaited');
+      deliverUsage(ids[0], { ok: true, usage: usage }); // in time: before the timeout
+      await flushFill();
+      eq($('claude-s-pct').value, '42', 'the programmatic Session % stays');
+      eq($('claude-w-pct').value, '', 'Weekly % stays empty: the reply is not applied at all');
+      ok(!W.QP.app.state.filled, 'not marked filled');
+      ok($('fill-status').textContent !== FILL_OK, 'no Filled from Usage.');
+    } finally {
+      form.removeEventListener('input', hear);
+      form.removeEventListener('change', hear);
+      spy.restore();
+      removeUsageBridge();
+    }
+  });
+
+  test('A late Fill reply is dropped after a number was changed and changed back without events (42, then empty again): the values match the snapshot, but the fields were edited, so nothing is applied', async () => {
+    await fresh();
+    await reloadApp();
+    const usage = fixtureUsage();
+    const ids = [];
+    installUsageBridge(data => { ids.push(data.id); return null; });
+    const spy = trackMessageListeners();
+    const restoreTimeout = quickFillTimeout();
+    try {
+      $('fill-usage-btn').click();
+      await flushFill();
+      eq($('fill-status').textContent, FILL_NO_EXT, 'the no-extension hint: the late wait is open');
+      $('claude-s-pct').value = '42';
+      $('claude-s-pct').value = ''; // back to what it was when the Fill started
+      eq($('claude-s-pct').value, '', 'Session % is empty again, as at the start');
+      eq(spy.live(), 1, 'no event, so the wait is still open');
+      deliverUsage(ids[0], { ok: true, usage: usage });
+      await flushFill();
+      eq($('claude-s-pct').value, '', 'Session % stays empty');
+      eq($('claude-w-pct').value, '', 'Weekly % stays empty: the late reply is not applied');
+      eq($('fill-status').textContent, FILL_NO_EXT, 'the hint stays');
+      ok(!W.QP.app.state.filled, 'not marked filled');
+    } finally {
+      restoreTimeout();
+      spy.restore();
+      removeUsageBridge();
+    }
+  });
+
+  test('An in-time Fill reply is dropped after a number was changed and changed back without events (42, then empty again)', async () => {
+    await fresh();
+    await reloadApp();
+    const usage = fixtureUsage();
+    const ids = [];
+    installUsageBridge(data => { ids.push(data.id); return null; });
+    try {
+      $('fill-usage-btn').click();
+      await flushFill(); // the request goes out by postMessage, so it arrives a turn later
+      eq(ids.length, 1, 'the request was sent');
+      eq($('fill-status').textContent, FILL_WORKING, 'reading Usage');
+      $('claude-s-pct').value = '42';
+      $('claude-s-pct').value = '';
+      deliverUsage(ids[0], { ok: true, usage: usage });
+      await flushFill();
+      eq($('claude-s-pct').value, '', 'Session % stays empty');
+      eq($('claude-w-pct').value, '', 'Weekly % stays empty: the reply is not applied');
+      ok($('fill-status').textContent !== FILL_OK, 'no Filled from Usage.');
+      ok(!W.QP.app.state.filled, 'not marked filled');
+    } finally {
+      removeUsageBridge();
+    }
+  });
+
+  test('pagehide while Reading Usage… settles the Fill as cancelled and clears the status; the check reads the cancelled code, not object identity, so a copy of the result would count too', async () => {
+    await fresh();
+    await reloadApp();
+    installUsageBridge(data => null);
+    try {
+      const pending = W.QP.app.fillFromUsage();
+      eq($('fill-status').textContent, FILL_WORKING, 'reading Usage');
+      W.dispatchEvent(new W.Event('pagehide'));
+      await pending;
+      await flushFill();
+      eq($('fill-status').textContent, '', 'Reading Usage… is cleared: the cancelled read shows no status');
+      ok($('fill-status').hidden, 'status hidden');
+      ok(!W.QP.app.state.filled, 'not marked filled');
+      const src = await (await fetch('../js/app.js', { cache: 'no-store' })).text();
+      ok(src.indexOf('result === FILL_CANCELLED') === -1, 'cancellation is not matched by object identity');
+      ok(/function isFillCancelled\(/.test(src), 'cancellation is matched by isFillCancelled');
+    } finally {
+      removeUsageBridge();
+    }
+  });
+
   test('A second Fill while the first is still reading Usage settles the first Fill: its await ends instead of hanging, its reply is never applied, and only the second request listens', async () => {
     await fresh();
     await reloadApp();
