@@ -1453,6 +1453,8 @@
       eq($('claude-w-pct').value, '', 'Weekly % stays empty: the reply is not applied at all');
       ok(!W.QP.app.state.filled, 'not marked filled');
       ok($('fill-status').textContent !== FILL_OK, 'no Filled from Usage.');
+      eq($('fill-status').textContent, '', 'the dropped reply clears Reading Usage…');
+      ok($('fill-status').hidden, 'status hidden');
     } finally {
       form.removeEventListener('input', hear);
       form.removeEventListener('change', hear);
@@ -1509,12 +1511,14 @@
       eq($('claude-w-pct').value, '', 'Weekly % stays empty: the reply is not applied');
       ok($('fill-status').textContent !== FILL_OK, 'no Filled from Usage.');
       ok(!W.QP.app.state.filled, 'not marked filled');
+      eq($('fill-status').textContent, '', 'the dropped reply clears Reading Usage…');
+      ok($('fill-status').hidden, 'status hidden');
     } finally {
       removeUsageBridge();
     }
   });
 
-  test('pagehide while Reading Usage… settles the Fill as cancelled and clears the status; the check reads the cancelled code, not object identity, so a copy of the result would count too', async () => {
+  test('pagehide while Reading Usage… settles the Fill as cancelled and clears the status', async () => {
     await fresh();
     await reloadApp();
     installUsageBridge(data => null);
@@ -1527,13 +1531,152 @@
       eq($('fill-status').textContent, '', 'Reading Usage… is cleared: the cancelled read shows no status');
       ok($('fill-status').hidden, 'status hidden');
       ok(!W.QP.app.state.filled, 'not marked filled');
-      const src = await (await fetch('../js/app.js', { cache: 'no-store' })).text();
-      ok(src.indexOf('result === FILL_CANCELLED') === -1, 'cancellation is not matched by object identity');
-      ok(/function isFillCancelled\(/.test(src), 'cancellation is matched by isFillCancelled');
     } finally {
       removeUsageBridge();
     }
   });
+
+  // Low 2: the dirty guard drops only a successful reply. A timeout or a failure still shows its
+  // usual hint, even after a number was written without an event.
+  test('A script .value write during Reading Usage… followed by the 1.5s timeout still shows the no-extension hint; the written Session % 42 stays', async () => {
+    await fresh();
+    await reloadApp();
+    installUsageBridge(data => null); // no extension answers
+    try {
+      $('fill-usage-btn').click();
+      await flushFill();
+      eq($('fill-status').textContent, FILL_WORKING, 'reading Usage');
+      $('claude-s-pct').value = '42';
+      await wait(1700); // the real 1.5s timeout
+      eq($('claude-s-pct').value, '42', 'the written Session % stays');
+      eq($('fill-status').textContent, FILL_NO_EXT, 'the timeout still shows the no-extension hint');
+      ok(!$('fill-status').hidden, 'status visible');
+    } finally {
+      removeUsageBridge();
+    }
+  });
+
+  test('A script .value write during Reading Usage… followed by an in-time failure reply still shows the parse error; the written Session % 42 stays', async () => {
+    await fresh();
+    await reloadApp();
+    const ids = [];
+    installUsageBridge(data => { ids.push(data.id); return null; });
+    try {
+      $('fill-usage-btn').click();
+      await flushFill();
+      eq(ids.length, 1, 'the request was sent');
+      $('claude-s-pct').value = '42';
+      deliverUsage(ids[0], { ok: false, error: 'parse' });
+      await flushFill();
+      eq($('claude-s-pct').value, '42', 'the written Session % stays');
+      eq($('fill-status').textContent, FILL_PARSE, 'the failure still shows the parse error');
+    } finally {
+      removeUsageBridge();
+    }
+  });
+
+  test('A script .value write during the late wait, then a late failure reply: nothing is filled and the no-extension hint stays', async () => {
+    await fresh();
+    await reloadApp();
+    const ids = [];
+    installUsageBridge(data => { ids.push(data.id); return null; });
+    const restoreTimeout = quickFillTimeout();
+    try {
+      $('fill-usage-btn').click();
+      await flushFill();
+      await flushFill();
+      eq($('fill-status').textContent, FILL_NO_EXT, 'the no-extension hint: the late wait is open');
+      $('claude-s-pct').value = '42';
+      deliverUsage(ids[0], { ok: false, error: 'parse' });
+      await flushFill();
+      eq($('claude-s-pct').value, '42', 'the written Session % stays');
+      eq($('claude-w-pct').value, '', 'Weekly % stays empty');
+      eq($('fill-status').textContent, FILL_NO_EXT, 'the hint stays');
+      ok(!W.QP.app.state.filled, 'not marked filled');
+    } finally {
+      restoreTimeout();
+      removeUsageBridge();
+    }
+  });
+
+  test('pagehide while Reading Usage… settles the Fill as cancelled even when the settle path gets a copy of the cancelled result, not the FILL_CANCELLED object itself: the status is cleared, not the parse error', async () => {
+    await fresh();
+    await reloadApp();
+    installUsageBridge(data => null);
+    const had = Object.prototype.hasOwnProperty.call(W.QP.app, 'fillCancelledResult');
+    const saved = W.QP.app.fillCancelledResult;
+    try {
+      ok(typeof W.QP.app.fillCancelledResult === 'function', 'QP.app.fillCancelledResult makes the cancelled result a wait settles with');
+      let made = 0;
+      W.QP.app.fillCancelledResult = () => { made++; return { ok: false, error: 'cancelled' }; }; // a plain copy, another object
+      const pending = W.QP.app.fillFromUsage();
+      eq($('fill-status').textContent, FILL_WORKING, 'reading Usage');
+      W.dispatchEvent(new W.Event('pagehide'));
+      await pending;
+      await flushFill();
+      eq($('fill-status').textContent, '', 'Reading Usage… is cleared: the copied cancelled result counts as cancelled');
+      ok($('fill-status').textContent !== FILL_PARSE, 'not the parse error');
+      ok($('fill-status').hidden, 'status hidden');
+      ok(!W.QP.app.state.filled, 'not marked filled');
+      eq(made, 1, 'the cancelled wait settled with the result fillCancelledResult made');
+
+      W.QP.app.fillCancelledResult = () => { made++; return W.structuredClone({ ok: false, error: 'cancelled' }); };
+      const again = W.QP.app.fillFromUsage();
+      W.dispatchEvent(new W.Event('pagehide'));
+      await again;
+      await flushFill();
+      eq($('fill-status').textContent, '', 'a structuredClone of the cancelled result counts too');
+      eq(made, 2, 'the second cancelled wait settled with it too');
+    } finally {
+      if (had) W.QP.app.fillCancelledResult = saved;
+      removeUsageBridge();
+    }
+  });
+
+  // Low 4: every one of the seven step 1 number fields marks the numbers dirty when written
+  // without an event, so a successful reply, in time or late, is dropped for each of them.
+  const DIRTY_FIELDS = [
+    ['-s-pct', '42'], ['-s-h', '5'], ['-s-m', '17'], ['-s-clock', '10:30'],
+    ['-w-pct', '42'], ['-w-day', '2'], ['-w-clock', '10:30']
+  ];
+  for (const [suffix, value] of DIRTY_FIELDS) {
+    const id = 'claude' + suffix;
+    test('Dirty flag covers ' + id + ': a .value write to it without an event drops a successful Fill reply, in time and late; the written value stays', async () => {
+      for (const late of [false, true]) {
+        const when = late ? 'late' : 'in time';
+        await fresh();
+        await reloadApp();
+        const usage = fixtureUsage();
+        const ids = [];
+        installUsageBridge(data => { ids.push(data.id); return null; });
+        const restoreTimeout = late ? quickFillTimeout() : () => {};
+        try {
+          $('fill-usage-btn').click();
+          await flushFill();
+          if (late) {
+            await flushFill();
+            eq($('fill-status').textContent, FILL_NO_EXT, when + ': the late wait is open');
+          } else {
+            eq($('fill-status').textContent, FILL_WORKING, when + ': reading Usage');
+          }
+          eq(ids.length, 1, when + ': the request was sent');
+          eq($(id).value, '', when + ': ' + id + ' starts empty');
+          $(id).value = value; // assigned only: no input or change event
+          eq($(id).value, value, when + ': ' + id + ' took ' + value);
+          deliverUsage(ids[0], { ok: true, usage: usage });
+          await flushFill();
+          eq($(id).value, value, when + ': the written ' + id + ' stays');
+          eq($('claude-s-pct').value, suffix === '-s-pct' ? value : '', when + ': Session % shows the reply was not applied');
+          eq($('claude-w-pct').value, suffix === '-w-pct' ? value : '', when + ': Weekly % shows the reply was not applied');
+          ok(!W.QP.app.state.filled, when + ': not marked filled');
+          ok($('fill-status').textContent !== FILL_OK, when + ': no Filled from Usage.');
+        } finally {
+          restoreTimeout();
+          removeUsageBridge();
+        }
+      }
+    });
+  }
 
   test('A second Fill while the first is still reading Usage settles the first Fill: its await ends instead of hanging, its reply is never applied, and only the second request listens', async () => {
     await fresh();

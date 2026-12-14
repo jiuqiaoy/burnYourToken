@@ -963,6 +963,9 @@
   // awaiting it stops there and applies nothing.
   const FILL_CANCELLED = { ok: false, error: 'cancelled' };
   // Matched by its code, not by object identity, so a copy of the result still counts as cancelled.
+  function isFillSuccess(result) {
+    return !!result && result.ok === true;
+  }
   function isFillCancelled(result) {
     return !!result && result.ok !== true && result.error === 'cancelled';
   }
@@ -1020,7 +1023,7 @@
       }
       function cancel() {
         stop();
-        if (!timedOut) resolve(FILL_CANCELLED);
+        if (!timedOut) resolve(QP.app.fillCancelledResult());
       }
       function onMsg(event) {
         if (event.source !== window) return;
@@ -1121,7 +1124,9 @@
       // or change event (a script assigning .value) bumps nothing, so the numbers must also
       // not have been written since this Fill started; otherwise the reply is dropped.
       result = await requestUsageFill(late => {
-        if (gen === fillGen && !numbersDirty) applyFillResult(gen, late, true);
+        // Only a successful late reply is dropped when a number was written; a late failure
+        // changes nothing anyway (the no-extension hint already covers it).
+        if (gen === fillGen && !(numbersDirty && isFillSuccess(late))) applyFillResult(gen, late, true);
       });
     } catch (e) {
       result = { ok: false, error: 'parse' };
@@ -1133,9 +1138,10 @@
       showFillStatus('', '');
       return;
     }
-    // A reply in time gets the same guard as a late one: a number written since this Fill
-    // started is kept, and the reply is dropped. Reading Usage… goes, nothing is applied.
-    if (numbersDirty) {
+    // A successful reply in time gets the same guard as a late one: a number written since
+    // this Fill started is kept, and the reply is dropped. Reading Usage… goes, nothing is applied.
+    // A timeout or failure result is not dropped: it still shows the no-extension or error hint.
+    if (numbersDirty && isFillSuccess(result)) {
       showFillStatus('', '');
       return;
     }
@@ -1334,6 +1340,9 @@
     FILL_LATE_MS: 30000,
     // What the Fill button runs outside the done state. It returns the call's promise, so tests
     // can see that a Fill another one replaced still settles.
-    fillFromUsage: fillFromUsage
+    fillFromUsage: fillFromUsage,
+    // The result a Fill wait settles with when it is ended before a reply or the timeout.
+    // Tests replace it to settle with a copy of that result.
+    fillCancelledResult: function () { return FILL_CANCELLED; }
   };
 })();
