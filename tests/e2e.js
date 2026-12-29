@@ -1599,36 +1599,82 @@
     }
   });
 
-  test('pagehide while Reading Usage… settles the Fill as cancelled even when the settle path gets a copy of the cancelled result, not the FILL_CANCELLED object itself: the status is cleared, not the parse error', async () => {
+  // A cancelled result that is not the FILL_CANCELLED object, through the real reply path: a reply
+  // { ok: false, error: 'cancelled' } to the current request comes back by postMessage, so the Fill
+  // settles with a structured clone of it. Matched by its code, it counts as cancelled after a
+  // pagehide cancel, after Clear, and while a script write is pending, where a failure would show
+  // the parse error: Reading Usage… goes, and no parse error takes its place.
+  test('pagehide cancels a Fill with FILL_CANCELLED itself, then a cancelled reply to the next Fill’s request settles that one the same way, though the reply is a copy, not FILL_CANCELLED: Reading Usage… is cleared both times, never the parse error', async () => {
     await fresh();
     await reloadApp();
-    installUsageBridge(data => null);
-    const had = Object.prototype.hasOwnProperty.call(W.QP.app, 'fillCancelledResult');
-    const saved = W.QP.app.fillCancelledResult;
+    const ids = [];
+    installUsageBridge(data => { ids.push(data.id); return null; });
     try {
-      ok(typeof W.QP.app.fillCancelledResult === 'function', 'QP.app.fillCancelledResult makes the cancelled result a wait settles with');
-      let made = 0;
-      W.QP.app.fillCancelledResult = () => { made++; return { ok: false, error: 'cancelled' }; }; // a plain copy, another object
-      const pending = W.QP.app.fillFromUsage();
+      $('fill-usage-btn').click();
       eq($('fill-status').textContent, FILL_WORKING, 'reading Usage');
-      W.dispatchEvent(new W.Event('pagehide'));
-      await pending;
+      W.dispatchEvent(new W.Event('pagehide')); // the cancel path settles this Fill with FILL_CANCELLED itself
       await flushFill();
-      eq($('fill-status').textContent, '', 'Reading Usage… is cleared: the copied cancelled result counts as cancelled');
-      ok($('fill-status').textContent !== FILL_PARSE, 'not the parse error');
+      eq($('fill-status').textContent, '', 'the pagehide cancel clears Reading Usage…');
+
+      $('fill-usage-btn').click();
+      await flushFill(); // the request goes out by postMessage, so it arrives a turn later
+      eq(ids.length, 2, 'two requests sent');
+      eq($('fill-status').textContent, FILL_WORKING, 'the next Fill is reading Usage');
+      deliverUsage(ids[1], { ok: false, error: 'cancelled' }); // the current request: pagehide ended the first
+      await flushFill();
+      eq($('fill-status').textContent, '', 'the cancelled reply clears Reading Usage… too, instead of the parse error');
       ok($('fill-status').hidden, 'status hidden');
       ok(!W.QP.app.state.filled, 'not marked filled');
-      eq(made, 1, 'the cancelled wait settled with the result fillCancelledResult made');
-
-      W.QP.app.fillCancelledResult = () => { made++; return W.structuredClone({ ok: false, error: 'cancelled' }); };
-      const again = W.QP.app.fillFromUsage();
-      W.dispatchEvent(new W.Event('pagehide'));
-      await again;
-      await flushFill();
-      eq($('fill-status').textContent, '', 'a structuredClone of the cancelled result counts too');
-      eq(made, 2, 'the second cancelled wait settled with it too');
     } finally {
-      if (had) W.QP.app.fillCancelledResult = saved;
+      removeUsageBridge();
+    }
+  });
+
+  test('Clear ends a Fill wait, then a cancelled reply to the next Fill’s request, a copy of the cancelled result, settles that Fill as cancelled: Reading Usage… is cleared, not the parse error, and nothing is filled', async () => {
+    await fresh();
+    await reloadApp();
+    const ids = [];
+    installUsageBridge(data => { ids.push(data.id); return null; });
+    try {
+      $('fill-usage-btn').click();
+      eq($('fill-status').textContent, FILL_WORKING, 'reading Usage');
+      $('clear-btn').click();
+      await flushFill();
+      eq($('fill-status').textContent, '', 'Clear clears Reading Usage…');
+
+      $('fill-usage-btn').click();
+      await flushFill();
+      eq(ids.length, 2, 'two requests sent');
+      eq($('fill-status').textContent, FILL_WORKING, 'the next Fill is reading Usage');
+      deliverUsage(ids[1], { ok: false, error: 'cancelled' }); // the current request: Clear ended the first
+      await flushFill();
+      eq($('fill-status').textContent, '', 'Reading Usage… is cleared, not replaced by the parse error');
+      ok($('fill-status').hidden, 'status hidden');
+      ok(!W.QP.app.state.filled, 'not marked filled');
+      eq($('claude-s-pct').value, '', 'Session % stays empty');
+    } finally {
+      removeUsageBridge();
+    }
+  });
+
+  test('A script .value write during Reading Usage…, then a cancelled reply to the current request, a copy of the cancelled result: Reading Usage… is cleared, not the parse error a failure shows here; the written Session % 42 stays', async () => {
+    await fresh();
+    await reloadApp();
+    const ids = [];
+    installUsageBridge(data => { ids.push(data.id); return null; });
+    try {
+      $('fill-usage-btn').click();
+      await flushFill();
+      eq(ids.length, 1, 'the request was sent');
+      eq($('fill-status').textContent, FILL_WORKING, 'reading Usage');
+      $('claude-s-pct').value = '42'; // assigned only: no input or change event
+      deliverUsage(ids[0], { ok: false, error: 'cancelled' });
+      await flushFill();
+      eq($('claude-s-pct').value, '42', 'the written Session % stays');
+      eq($('fill-status').textContent, '', 'Reading Usage… is cleared, not replaced by the parse error');
+      ok($('fill-status').hidden, 'status hidden');
+      ok(!W.QP.app.state.filled, 'not marked filled');
+    } finally {
       removeUsageBridge();
     }
   });

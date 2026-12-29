@@ -962,10 +962,10 @@
   // What a request resolves with when its wait is ended before a reply or the timeout. The Fill
   // awaiting it stops there and applies nothing.
   const FILL_CANCELLED = { ok: false, error: 'cancelled' };
-  // Matched by its code, not by object identity, so a copy of the result still counts as cancelled.
   function isFillSuccess(result) {
     return !!result && result.ok === true;
   }
+  // Matched by its code, not by object identity, so a copy of the result still counts as cancelled.
   function isFillCancelled(result) {
     return !!result && result.ok !== true && result.error === 'cancelled';
   }
@@ -1023,7 +1023,7 @@
       }
       function cancel() {
         stop();
-        if (!timedOut) resolve(QP.app.fillCancelledResult());
+        if (!timedOut) resolve(FILL_CANCELLED);
       }
       function onMsg(event) {
         if (event.source !== window) return;
@@ -1340,9 +1340,6 @@
     FILL_LATE_MS: 30000,
     // What the Fill button runs outside the done state. It returns the call's promise, so tests
     // can see that a Fill another one replaced still settles.
-    fillFromUsage: fillFromUsage,
-    // The result a Fill wait settles with when it is ended before a reply or the timeout.
-    // Tests replace it to settle with a copy of that result.
-    fillCancelledResult: function () { return FILL_CANCELLED; }
+    fillFromUsage: fillFromUsage
   };
 })();
